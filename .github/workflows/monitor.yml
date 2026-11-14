@@ -78,8 +78,8 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
           SEARCH_TEXT: "numworks"
           MIN_PRICE: "20"
-          MAX_PRICE: "40"
-          POLL_INTERVAL: "1.8"
+          MAX_PRICE: "36"
+          POLL_INTERVAL: "1.0"
           MAX_AGE_MINUTES: "10"
           RUN_DURATION_HOURS: "4.8"
           DISCORD_MENTION: "@everyone"
