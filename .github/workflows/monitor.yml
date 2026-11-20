@@ -26,9 +26,11 @@ jobs:
           - worker_id: 1
             offset: 0.00
           - worker_id: 2
-            offset: 0.50
+            offset: 0.25
           - worker_id: 3
-            offset: 1.00
+            offset: 0.50
+          - worker_id: 4
+            offset: 0.75
 
     steps:
       - name: Checkout repository
@@ -61,13 +63,13 @@ jobs:
           SEARCH_TEXT: "numworks"
           MIN_PRICE: "20"
           MAX_PRICE: "31"
-          POLL_INTERVAL: "1.5"
+          POLL_INTERVAL: "1.0"
           MAX_AGE_MINUTES: "10"
           RUN_DURATION_HOURS: "4.8"
           DISCORD_MENTION: "@everyone"
           SEEN_FILE: "seen_ids.json"
           WORKER_ID: ${{ matrix.worker_id }}
-          WORKER_COUNT: "3"
+          WORKER_COUNT: "4"
           START_OFFSET: ${{ matrix.offset }}
         run: |
           python3 worker.py
