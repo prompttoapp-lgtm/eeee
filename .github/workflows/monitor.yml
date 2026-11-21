@@ -26,11 +26,15 @@ jobs:
           - worker_id: 1
             offset: 0.00
           - worker_id: 2
-            offset: 0.25
+            offset: 0.16
           - worker_id: 3
-            offset: 0.50
+            offset: 0.32
           - worker_id: 4
-            offset: 0.75
+            offset: 0.48
+          - worker_id: 5
+            offset: 0.64
+          - worker_id: 6
+            offset: 0.80
 
     steps:
       - name: Checkout repository
@@ -69,7 +73,7 @@ jobs:
           DISCORD_MENTION: "@everyone"
           SEEN_FILE: "seen_ids.json"
           WORKER_ID: ${{ matrix.worker_id }}
-          WORKER_COUNT: "4"
+          WORKER_COUNT: "6"
           START_OFFSET: ${{ matrix.offset }}
         run: |
           python3 worker.py
