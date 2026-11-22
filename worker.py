@@ -518,15 +518,17 @@ def run_sniper():
                     continue
 
                 seen.add(item_id)
-                save_seen(seen)
 
-                # Verrou atomique multi-workers ultra-rapide (session persistante ~25ms)
+                # Verrou atomique multi-workers ultra-rapide (session persistante ~24ms)
                 if not claim_alert_lock(item_id):
                     continue
 
-                # ALERTE ULTRA-RAPIDE — données complètes fournies directement par l'API JSON
+                # ⚡ ALERTE IMMÉDIATE T+0 : ntfy & Discord tirés à la microseconde sans attendre le disque
                 log.info(f"🔥 NOUVELLE NUMWORKS DÉTECTÉE : {it['title']} à {it['price']} — ALERTE IMMÉDIATE !")
                 notify_all(it)
+
+                # Écriture disque asynchrone en arrière-plan (zéro blocage sur l'alerte)
+                _alert_executor.submit(save_seen, set(seen))
 
             # Cadence précise avec compensation de dérive
             elapsed = time.time() - loop_start
