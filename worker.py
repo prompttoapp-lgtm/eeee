@@ -112,8 +112,9 @@ def claim_alert_lock(item_id: str) -> bool:
             log.info(f"⏭️ [DOUBLON BLOQUÉ] L'annonce #{item_id} a déjà été alertée par un autre worker.")
             return False
         else:
-            log.warning(f"GitHub lock status {r.status_code} - envoi autorisé par sécurité")
-            return True
+            # En cas de statut inattendu sur l'API, SEUL le Worker 1 est autorisé pour éviter les doublons
+            log.warning(f"GitHub lock status {r.status_code} - secours exclusif Worker #{WORKER_ID}")
+            return (WORKER_ID == 1)
     except Exception as e:
         log.warning(f"Erreur vérification lock: {e}")
         return True
