@@ -1,10 +1,7 @@
 name: Catalog Ingestion Pipeline
 
 on:
-  schedule:
-    # Filet de sécurité cron toutes les 4 heures
-    - cron: '0 */4 * * *'
-  workflow_dispatch: # Déclencheur manuel
+  workflow_dispatch: # Déclencheur manuel uniquement
 
 # Empêche strictement d'avoir plusieurs workflows qui tournent en même temps
 concurrency:
