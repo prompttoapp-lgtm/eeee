@@ -80,7 +80,7 @@ jobs:
           python3 worker.py
 
       - name: Trigger next ingestion cycle
-        if: always() && matrix.worker_id == 1
+        if: success() && matrix.worker_id == 1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
