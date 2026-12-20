@@ -14,7 +14,6 @@ import re
 from datetime import datetime, timezone
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from vinted_scraper import VintedWrapper
 from curl_cffi import requests as cffi_requests
 from dotenv import load_dotenv
 
@@ -101,9 +100,9 @@ def claim_alert_lock(item_id: str) -> bool:
     }
     try:
         if session:
-            r = session.post(url, json=payload, timeout=3)
+            r = session.post(url, json=payload, timeout=1.5)
         else:
-            r = cffi_requests.post(url, json=payload, timeout=3)
+            r = cffi_requests.post(url, json=payload, timeout=1.5)
 
         if r.status_code == 201:
             log.info(f"🔒 [LOCK VALIDÉ] Worker #{WORKER_ID} a pris l'exclusivité d'envoi sur #{item_id} !")
@@ -116,8 +115,10 @@ def claim_alert_lock(item_id: str) -> bool:
             log.warning(f"GitHub lock status {r.status_code} - secours exclusif Worker #{WORKER_ID}")
             return (WORKER_ID == 1)
     except Exception as e:
-        log.warning(f"Erreur vérification lock: {e}")
-        return True
+        log.warning(f"Erreur vérification lock (reset session): {e}")
+        global _github_lock_session
+        _github_lock_session = None
+        return (WORKER_ID == 1)
 
 
 # ─── Persistance des annonces déjà traitées ───────────────────────
@@ -188,7 +189,9 @@ def is_fresh(upload_str: str, max_minutes: int = 10) -> bool:
 # ─── Sessions HTTP pré-chauffées pour latence minimale (Gain ~340ms) ───
 _ntfy_session = None
 _discord_session = None
-_vinted_wrapper = None
+_vinted_session = None
+_vinted_profile_idx = 0
+_VINTED_PROFILES = ("chrome124", "chrome120", "chrome116", "safari17_0")
 _alert_executor = ThreadPoolExecutor(max_workers=4)
 
 def get_ntfy_session():
@@ -203,20 +206,36 @@ def get_discord_session():
         _discord_session = cffi_requests.Session(impersonate="chrome124")
     return _discord_session
 
-def get_vinted_wrapper() -> VintedWrapper:
-    """Retourne l'instance persistante de VintedWrapper (session Vinted réutilisée)."""
-    global _vinted_wrapper
-    if _vinted_wrapper is None:
-        _vinted_wrapper = VintedWrapper("https://www.vinted.fr")
-    return _vinted_wrapper
+def reset_vinted_session():
+    """Réinitialise la session Vinted et alterne le profil TLS Chrome/Safari."""
+    global _vinted_session, _vinted_profile_idx
+    if _vinted_session is not None:
+        try:
+            _vinted_session.close()
+        except Exception:
+            pass
+        _vinted_session = None
+    _vinted_profile_idx = (_vinted_profile_idx + 1) % len(_VINTED_PROFILES)
+
+def get_vinted_session() -> cffi_requests.Session:
+    """Retourne une session curl_cffi (Chrome TLS/HTTP2) avec cookies Vinted actifs."""
+    global _vinted_session
+    if _vinted_session is None:
+        profile = _VINTED_PROFILES[_vinted_profile_idx]
+        s = cffi_requests.Session(impersonate=profile, proxies=PROXIES)
+        r = s.get("https://www.vinted.fr", timeout=4)
+        if r.status_code != 200:
+            s.close()
+            raise RuntimeError(f"Session Vinted refusée (status {r.status_code}, profil {profile})")
+        _vinted_session = s
+    return _vinted_session
 
 def warmup_connections():
     """Pré-établit les connexions TCP/TLS avec ntfy, Discord, GitHub Lock et Vinted au démarrage."""
-    # 1. Pré-chauffe Vinted API (session cookie + TLS)
+    # 1. Pré-chauffe Vinted API (session cookie + TLS Chrome HTTP/2)
     try:
-        v = get_vinted_wrapper()
-        _ = v.search(params={"search_text": SEARCH_TEXT, "per_page": 1, "order": "newest_first"})
-        log.info("⚡ Session Vinted API JSON pré-établie et pré-chauffée (cookie actif).")
+        items = fetch_catalog_items()
+        log.info(f"⚡ Session Vinted API JSON curl_cffi pré-chauffée ({len(items)} items initiaux).")
     except Exception:
         pass
 
@@ -286,15 +305,18 @@ def _send_discord_worker(item_data: dict):
         "embeds": [embed],
     }
 
-    try:
-        session = get_discord_session()
-        r = session.post(WEBHOOK_URL, json=payload, timeout=8)
-        if r.status_code in (200, 204):
-            log.info(f"✅ ALERTE ENVOYÉE sur Discord pour #{item_data['id']} ({item_data['price']}) !")
-        else:
-            log.error(f"❌ Discord échec: {r.status_code} - {r.text[:200]}")
-    except Exception as e:
-        log.error(f"❌ Erreur envoi Webhook: {e}")
+    global _discord_session
+    for attempt in range(2):
+        try:
+            session = get_discord_session()
+            r = session.post(WEBHOOK_URL, json=payload, timeout=5)
+            if r.status_code in (200, 204):
+                log.info(f"✅ ALERTE ENVOYÉE sur Discord pour #{item_data['id']} ({item_data['price']}) !")
+                return
+            log.error(f"❌ Discord échec: {r.status_code} (tentative {attempt + 1}) - {r.text[:200]}")
+        except Exception as e:
+            log.warning(f"Discord retry après erreur socket ({attempt + 1}): {e}")
+        _discord_session = None
 
 
 def send_discord(item_data: dict):
@@ -330,15 +352,19 @@ def _send_ntfy_worker(item_data: dict):
     if item_data.get("image_url"):
         payload["icon"] = item_data["image_url"]
 
-    try:
-        session = get_ntfy_session()
-        r = session.post("https://ntfy.sh", json=payload, timeout=6)
-        if r.status_code == 200:
-            log.info(f"📱 ALERTE NTFY ENVOYÉE sur le smartphone pour #{item_data['id']} !")
-        else:
-            log.warning(f"ntfy status: {r.status_code} - {r.text[:100]}")
-    except Exception as e:
-        log.error(f"❌ Erreur envoi ntfy: {e}")
+    global _ntfy_session
+    for attempt in range(2):
+        try:
+            session = get_ntfy_session()
+            r = session.post("https://ntfy.sh", json=payload, timeout=3)
+            if r.status_code == 200:
+                log.info(f"📱 ALERTE NTFY ENVOYÉE sur le smartphone pour #{item_data['id']} !")
+                return
+            log.warning(f"ntfy status: {r.status_code} (tentative {attempt + 1}) - {r.text[:100]}")
+        except Exception as e:
+            log.warning(f"ntfy retry après erreur socket ({attempt + 1}): {e}")
+        _ntfy_session = None
+    log.error(f"❌ Échec définitif envoi ntfy pour #{item_data['id']}")
 
 
 def send_ntfy(item_data: dict):
@@ -402,26 +428,63 @@ def parse_api_item(item: dict) -> dict:
     }
 
 
-def fetch_catalog_items() -> list:
+def fetch_catalog_items(retry_auth: bool = True) -> list:
     """
-    Interroge le catalogue Vinted via l'API JSON directe (svc-catalogue).
-    - 44 Ko au lieu de 3 575 Ko (HTML) : 80x plus léger.
-    - ~250ms au lieu de ~950ms : 700ms gagnés par scan.
-    - Zéro délai de cache Cloudflare Edge (mise à jour immédiate dès la publication).
+    Interroge le catalogue Vinted via l'API JSON directe (svc-catalogue) en curl_cffi Chrome TLS/HTTP2.
+    - Empreinte TLS Chrome124 native : élimine les blocages Cloudflare 403 de httpx/vinted_scraper.
+    - Timeout court (2.5s) : ne bloque jamais un worker 10 secondes sur une socket morte.
+    - ~60-120ms par scan | 0ms cache CDN (`private, no-cache`).
     - Filtre couleur blanche (color_ids[]=12) et prix appliqués côté serveur.
     """
     global _last_rate_limit_alert
     try:
-        v = get_vinted_wrapper()
-        res = v.search(params={
-            "search_text": SEARCH_TEXT,
-            "price_from": PRICE_MIN,
-            "price_to": PRICE_MAX,
-            "order": "newest_first",
-            "per_page": 10,         # 10 items les plus récents = 50% plus léger + scan en 120ms
-            "color_ids[]": "12",    # ID 12 = Blanc (filtre serveur, zéro faux positifs couleur)
-        })
+        s = get_vinted_session()
+        headers = {
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.5",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+            "Origin": "https://www.vinted.fr",
+            "Referer": "https://www.vinted.fr/",
+            "Locale": "fr-FR",
+            "Platform": "web",
+            "X-Next-App": "marketplace-web",
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-site",
+        }
+        anon_id = s.cookies.get("anon_id")
+        if anon_id:
+            headers["X-Anon-Id"] = anon_id
 
+        r = s.get(
+            "https://api.vinted.fr/svc-catalogue/items",
+            params={
+                "search_text": SEARCH_TEXT,
+                "price_from": PRICE_MIN,
+                "price_to": PRICE_MAX,
+                "order": "newest_first",
+                "per_page": 10,         # 10 items les plus récents = ultra-léger (~60-120ms)
+                "color_ids[]": "12",    # ID 12 = Blanc (filtre serveur, zéro faux positifs couleur)
+            },
+            headers=headers,
+            timeout=2.5,
+        )
+
+        if r.status_code in (401, 403):
+            log.warning(f"Vinted API status {r.status_code} - rafraîchissement immédiat de session...")
+            reset_vinted_session()
+            if retry_auth:
+                return fetch_catalog_items(retry_auth=False)
+            return []
+
+        if r.status_code != 200:
+            log.error(f"Erreur fetch API JSON: status HTTP {r.status_code}")
+            if r.status_code >= 500 or r.status_code == 429:
+                reset_vinted_session()
+            return []
+
+        res = r.json()
         raw_items = res.get("items", [])
         log.debug(f"API JSON: {len(raw_items)} items bruts reçus")
 
@@ -435,9 +498,7 @@ def fetch_catalog_items() -> list:
 
     except Exception as e:
         log.error(f"Erreur fetch API JSON: {e}")
-        # En cas d'erreur de session (cookie expiré), forcer la ré-initialisation du wrapper
-        global _vinted_wrapper
-        _vinted_wrapper = None
+        reset_vinted_session()
         return []
 
 
@@ -464,6 +525,9 @@ def run_sniper():
     # 1. Mémorisation de l'existant au premier scan (sans alerte pour les vieilles annonces)
     log.info("📦 Mémorisation des annonces actuellement en ligne via API JSON...")
     initial_items = fetch_catalog_items()
+    if not initial_items:
+        time.sleep(0.5)
+        initial_items = fetch_catalog_items()
     for it in initial_items:
         seen.add(it["id"])
     save_seen(seen)
