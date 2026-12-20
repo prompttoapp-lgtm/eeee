@@ -23,7 +23,7 @@ load_dotenv()
 WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "numworks").strip()
 SEARCH_TEXT = os.getenv("SEARCH_TEXT", "numworks").strip()
-PRICE_MIN = int(os.getenv("MIN_PRICE", 20))
+PRICE_MIN = int(os.getenv("MIN_PRICE", 15))
 PRICE_MAX = int(os.getenv("MAX_PRICE", 32))
 POLL_INTERVAL = float(os.getenv("POLL_INTERVAL", 1.0))  # 1.0s par worker (cadence cluster 12x ~80ms)
 MAX_AGE_MINUTES = int(os.getenv("MAX_AGE_MINUTES", 10))  # Max 10 minutes
